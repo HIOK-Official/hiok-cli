@@ -11,7 +11,7 @@ import (
 )
 
 func topics() []Topic {
-	return withDeployCommands([]Topic{
+	return withDeployCommands(append([]Topic{
 		authTopic(),
 		apiTopic(),
 		vmTopic(),
@@ -24,6 +24,7 @@ func topics() []Topic {
 		postgresTopic(),
 		analyticsTopic(),
 		vpnTopic(),
+		privateDnsTopic(),
 		iotTopic(),
 		dpsTopic(),
 		publicIPTopic(),
@@ -36,10 +37,9 @@ func topics() []Topic {
 		costTopic(),
 		storageTopic(),
 		relationalTopic("mysql", "MySQL servers", "/api/MySqlDatabase"),
-		relationalTopic("sqlserver", "SQL Server instances", "/api/SqlServerDatabase"),
 		serviceBusTopic(),
 		streamJobTopic(),
-	})
+	}, moreTopics()...))
 }
 
 // ── auth ────────────────────────────────────────────────────────────────────

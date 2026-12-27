@@ -52,8 +52,8 @@ func TestSplitKeyValues(t *testing.T) {
 }
 
 func TestSplitList(t *testing.T) {
-	got := splitList(" canada , germany ,, ")
-	want := []string{"canada", "germany"}
+	got := splitList(" canada , eu-west-sbg ,, ")
+	want := []string{"canada", "eu-west-sbg"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("splitList = %q, want %q", got, want)
 	}

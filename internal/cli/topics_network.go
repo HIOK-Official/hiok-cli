@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 
 	hiok "github.com/HIOK-Official/hiok-sdk/go"
@@ -481,10 +482,67 @@ func publicIPTopic() Topic {
 	var reverseDNS bool
 	return Topic{
 		Name:    "publicip",
-		Summary: "Public IP pools and allocations",
+		Summary: "Public IP addresses of virtual machines",
 		Commands: []Command{
 			{
-				Name: "pools", Summary: "Show address pools",
+				Name: "vm", Summary: "Show a virtual machine's addresses: vm <name>",
+				Run: func(ctx context.Context, app *App, args []string) error {
+					if len(args) == 0 {
+						return fmt.Errorf("usage: hiok publicip vm <name>")
+					}
+					resp, err := post(app, ctx, "GET", "/api/VirtualMachine/"+url.PathEscape(args[0])+"/public-ips", nil)
+					if err != nil {
+						return err
+					}
+					items := []map[string]any{}
+					data, _ := resp["data"].(map[string]any)
+					list, _ := data["attached"].([]any)
+					for _, x := range list {
+						if m, ok := x.(map[string]any); ok {
+							items = append(items, m)
+						}
+					}
+					return app.Print.Table(items, "address", "id", "hostname", "configured", "statusMessage")
+				},
+			},
+			{
+				Name: "attach", Summary: "Give a virtual machine a public address: attach <vm>",
+				Flags: func(fs *flag.FlagSet) {
+					fs.IntVar(&family, "family", 6, "4 or 6")
+					fs.StringVar(&hostname, "hostname", "", "publish DNS under this name")
+				},
+				Run: func(ctx context.Context, app *App, args []string) error {
+					if len(args) == 0 {
+						return fmt.Errorf("usage: hiok publicip attach <vm>")
+					}
+					body := map[string]any{"family": family}
+					if hostname != "" {
+						body["hostname"] = hostname
+					}
+					resp, err := post(app, ctx, "POST", "/api/VirtualMachine/"+url.PathEscape(args[0])+"/public-ips", body)
+					if err != nil {
+						return err
+					}
+					data, _ := resp["data"].(map[string]any)
+					app.Print.Message("%s now has the address %s.", args[0], str(data, "address"))
+					return nil
+				},
+			},
+			{
+				Name: "detach", Summary: "Take an address from a virtual machine: detach <vm> <address-id>",
+				Run: func(ctx context.Context, app *App, args []string) error {
+					if len(args) < 2 {
+						return fmt.Errorf("usage: hiok publicip detach <vm> <address-id>")
+					}
+					if _, err := post(app, ctx, "DELETE", "/api/VirtualMachine/"+url.PathEscape(args[0])+"/public-ips/"+url.PathEscape(args[1]), nil); err != nil {
+						return err
+					}
+					app.Print.Message("The address was taken from %s.", args[0])
+					return nil
+				},
+			},
+			{
+				Name: "pools", Summary: "Show a region's address pools (administrators)",
 				Flags: func(fs *flag.FlagSet) {
 					fs.StringVar(&region, "region", "", "region")
 				},
@@ -500,7 +558,7 @@ func publicIPTopic() Topic {
 				},
 			},
 			{
-				Name: "list", Summary: "Show allocations",
+				Name: "list", Summary: "Show a region's allocations (administrators)",
 				Flags: func(fs *flag.FlagSet) {
 					fs.StringVar(&region, "region", "", "region")
 				},
@@ -516,7 +574,7 @@ func publicIPTopic() Topic {
 				},
 			},
 			{
-				Name: "allocate", Summary: "Take an address and configure a host to carry it",
+				Name: "allocate", Summary: "Take an address from a region's pool (administrators)",
 				Flags: func(fs *flag.FlagSet) {
 					fs.StringVar(&region, "region", "", "region")
 					fs.IntVar(&family, "family", 6, "4 or 6")
@@ -541,7 +599,7 @@ func publicIPTopic() Topic {
 				},
 			},
 			{
-				Name: "release", Summary: "Give an address back",
+				Name: "release", Summary: "Give an address back to a region's pool (administrators)",
 				Run: func(ctx context.Context, app *App, args []string) error {
 					if err := app.RequireToken(); err != nil {
 						return err

@@ -74,9 +74,7 @@ func storageTopic() Topic {
 
 // ── the relational engines ──────────────────────────────────────────────────
 
-// relationalTopic is MySQL and SQL Server, which differ in their SQL rather than
-// in what a customer does with them — the API has one controller for both, so
-// this has one topic builder for both.
+// relationalTopic is a managed relational engine: MySQL.
 func relationalTopic(topicName, summary, apiPath string) Topic {
 	var name, region, sku, database, sql, id string
 	var storageGb int

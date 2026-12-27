@@ -2,7 +2,7 @@
 # registry push), ssh (vm ssh), kubectl (kubernetes), bash, curl, git and jq.
 # For any CI that runs jobs in containers — GitLab, Bitbucket, Jenkins, CircleCI,
 # Drone, Tekton … — as ghcr.io/hiok-official/hiok.
-FROM docker:27-cli
+FROM docker:29-cli
 ARG TARGETARCH
 ARG KUBECTL_VERSION=v1.31.1
 RUN apk add --no-cache bash curl git jq openssh-client ca-certificates \

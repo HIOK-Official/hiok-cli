@@ -63,6 +63,7 @@ in shell history.
 | `keyvault`, `cert` | Vaults, secrets, keys, certificates |
 | `mongo`, `yugabyte`, `postgres`, `analytics` | Managed databases |
 | `vpn` | Gateways, point-to-site clients, profiles |
+| `dns` | Private DNS zones, records, links to virtual networks |
 | `iot`, `dps` | Hubs, devices, provisioning enrollments |
 | `publicip` | Address pools, allocations, reconcile |
 
@@ -83,7 +84,7 @@ hiok cert merge <vault-id> web-tls --file web-signed.crt
 hiok cert export <vault-id> web-tls --format pfx --password '…' --out web.pfx
 
 # A replica set that reads locally without going stale
-hiok mongo create --name sessions --regions canada,germany --consistency bounded --max-staleness 120
+hiok mongo create --name sessions --region canada
 
 # A VPN profile for someone
 hiok vpn client-create <gateway-id> alex-laptop

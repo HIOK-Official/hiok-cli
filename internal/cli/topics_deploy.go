@@ -608,26 +608,27 @@ func vmDeployCommands() []Command {
 				if len(args) != 1 {
 					return fmt.Errorf("usage: hiok vm %s <name>", action)
 				}
-				steps := map[string][]string{"start": {"start-vm"}, "stop": {"stop-vm"}, "restart": {"stop-vm", "start-vm"}}[action]
-				for _, s := range steps {
-					if _, err := post(app, ctx, "POST", "/api/VirtualMachine/"+s, map[string]any{"vmName": args[0]}); err != nil {
-						return err
-					}
+				if _, err := post(app, ctx, "POST", "/api/VirtualMachine/"+action+"-vm", map[string]any{"vmName": args[0]}); err != nil {
+					return err
 				}
 				app.Print.Message("%s: %s done.", args[0], action)
 				return nil
 			},
 		}
 	}
+	var keepDisk bool
 	return []Command{
 		power("start"), power("stop"), power("restart"),
 		{
-			Name: "delete", Summary: "Delete a virtual machine and its disk",
+			Name: "delete", Summary: "Delete a virtual machine and its disk (--keep-disk keeps the disk)",
+			Flags: func(fs *flag.FlagSet) {
+				fs.BoolVar(&keepDisk, "keep-disk", false, "keep the disk; it costs money until it is deleted")
+			},
 			Run: func(ctx context.Context, app *App, args []string) error {
 				if len(args) != 1 {
 					return fmt.Errorf("usage: hiok vm delete <name>")
 				}
-				if _, err := post(app, ctx, "DELETE", "/api/VirtualMachine/destroy-vm", map[string]any{"vmName": args[0]}); err != nil {
+				if _, err := post(app, ctx, "DELETE", "/api/VirtualMachine/destroy-vm", map[string]any{"vmName": args[0], "keepDisk": keepDisk}); err != nil {
 					return err
 				}
 				app.Print.Message("%s deleted.", args[0])

@@ -8,15 +8,15 @@ import (
 	hiok "github.com/HIOK-Official/hiok-sdk/go"
 )
 
-// ── MongoDB ─────────────────────────────────────────────────────────────────
+// ── Document databases ─────────────────────────────────────────────────────────────────
 
 func mongoTopic() Topic {
-	var name, regions, consistency, sku, database string
-	var staleness, storageGb int
+	var name, region, sku, database string
+	var storageGb int
 	var assumeYes bool
 	return Topic{
 		Name:    "mongo",
-		Summary: "MongoDB clusters",
+		Summary: "Document databases, for MongoDB drivers",
 		Commands: []Command{
 			{
 				Name: "list", Summary: "List clusters",
@@ -28,16 +28,14 @@ func mongoTopic() Topic {
 					if err != nil {
 						return err
 					}
-					return app.Print.Table(clusters, "clusterName", "id", "status", "consistencyLabel", "isReplicaSet", "engineVersion")
+					return app.Print.Table(clusters, "clusterName", "id", "status", "region", "engineVersion")
 				},
 			},
 			{
 				Name: "create", Summary: "Create a cluster",
 				Flags: func(fs *flag.FlagSet) {
 					fs.StringVar(&name, "name", "", "cluster name")
-					fs.StringVar(&regions, "regions", "", "comma-separated regions; several make it a replica set")
-					fs.StringVar(&consistency, "consistency", "strong", "strong, session, bounded or eventual")
-					fs.IntVar(&staleness, "max-staleness", 0, "staleness bound in seconds, for bounded reads")
+					fs.StringVar(&region, "region", "", "region")
 					fs.StringVar(&sku, "sku", "small", "dev, small, medium or large")
 					fs.IntVar(&storageGb, "storage", 20, "storage in GB")
 					fs.StringVar(&database, "database", "", "default database")
@@ -49,20 +47,15 @@ func mongoTopic() Topic {
 					if name == "" {
 						return fmt.Errorf("--name is required")
 					}
-					list := splitList(regions)
-					if len(list) == 0 {
-						list = []string{app.Region("")}
-					}
+					where := app.Region(region)
 					result, err := app.Client.CreateMongoCluster(ctx, hiok.CreateMongoClusterRequest{
-						ClusterName: name, Regions: list, Region: list[0],
-						Consistency: consistency, MaxStalenessSeconds: staleness,
+						ClusterName: name, Regions: []string{where}, Region: where, Consistency: "strong",
 						Sku: sku, StorageGb: storageGb, DatabaseName: database,
 					})
 					if err != nil {
 						return err
 					}
-					return app.Print.Record(result, "clusterName", "id", "status", "statusMessage",
-						"consistencyLabel", "readConcern", "writeConcern", "readPreference", "isReplicaSet")
+					return app.Print.Record(result, "clusterName", "id", "status", "statusMessage")
 				},
 			},
 			{
@@ -121,42 +114,6 @@ func mongoTopic() Topic {
 						return err
 					}
 					return app.Print.Record(result, "isSuccess", "elapsedMs", "result", "error")
-				},
-			},
-			{
-				Name: "status", Summary: "Show live replica set membership",
-				Run: func(ctx context.Context, app *App, args []string) error {
-					if err := app.RequireToken(); err != nil {
-						return err
-					}
-					if len(args) == 0 {
-						return fmt.Errorf("usage: hiok mongo status <cluster-id>")
-					}
-					members, err := app.Client.MongoReplicaStatus(ctx, args[0])
-					if err != nil {
-						return err
-					}
-					return app.Print.Table(members, "name", "state", "regionId", "health")
-				},
-			},
-			{
-				Name: "consistency", Summary: "Change the consistency level",
-				Flags: func(fs *flag.FlagSet) {
-					fs.IntVar(&staleness, "max-staleness", 0, "staleness bound in seconds")
-				},
-				Run: func(ctx context.Context, app *App, args []string) error {
-					if err := app.RequireToken(); err != nil {
-						return err
-					}
-					if len(args) < 2 {
-						return fmt.Errorf("usage: hiok mongo consistency <cluster-id> <strong|session|bounded|eventual>")
-					}
-					result, err := app.Client.SetMongoConsistency(ctx, args[0], args[1], staleness)
-					if err != nil {
-						return err
-					}
-					app.Print.Message("Existing connections keep their current settings until they reconnect.")
-					return app.Print.Record(result, "consistencyLabel", "readConcern", "writeConcern", "readPreference")
 				},
 			},
 		},
