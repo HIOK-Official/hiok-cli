@@ -382,15 +382,19 @@ func containerAppTopic() Topic {
 				},
 			},
 			{
-				Name: "delete", Summary: "Delete a container app by id",
+				Name: "delete", Summary: "Delete a container app, by its name or id",
 				Run: func(ctx context.Context, app *App, args []string) error {
 					if err := app.RequireToken(); err != nil {
 						return err
 					}
 					if len(args) == 0 {
-						return fmt.Errorf("usage: hiok app delete <app-id>")
+						return fmt.Errorf("usage: hiok app delete <app>")
 					}
-					if err := app.Client.DeleteContainerApp(ctx, args[0]); err != nil {
+					id, err := idOf(app, ctx, "/api/ContainerApp", "app", args[0], "name")
+					if err != nil {
+						return err
+					}
+					if err := app.Client.DeleteContainerApp(ctx, id); err != nil {
 						return err
 					}
 					app.Print.Message("App deleted.")

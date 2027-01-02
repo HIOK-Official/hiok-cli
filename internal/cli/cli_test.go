@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"flag"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -134,5 +135,61 @@ func TestDeleteByName(t *testing.T) {
 	}
 	if err := run("33333333-3333-4333-8333-333333333333"); err != nil || len(deleted) != 2 {
 		t.Fatalf("by id: %v %v", err, deleted)
+	}
+}
+
+// Every command that works on one resource takes its name: what goes to the API is the id.
+func TestNamesEverywhere(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	var asked []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		asked = append(asked, r.Method+" "+r.URL.Path+" "+string(body))
+		w.Header().Set("Content-Type", "application/json")
+		one := `{"id":"` + id + `","name":"shop","clusterName":"shop","serverName":"shop","vpnGatewayName":"shop","vaultName":"shop"}`
+		switch r.URL.Path {
+		case "/api/Mongo", "/api/Yugabyte", "/api/Analytics", "/api/PostgresDatabase", "/api/VPNGateway/list", "/api/ContainerApp":
+			_, _ = w.Write([]byte(`{"message":"ok","data":[` + one + `]}`))
+		case "/api/KeyVault", "/api/KeyVault/deleted":
+			_, _ = w.Write([]byte(`[` + one + `]`))
+		default:
+			_, _ = w.Write([]byte(`{"message":"ok","data":{}}`))
+		}
+	}))
+	defer server.Close()
+	by := map[string]Topic{}
+	for _, topic := range topics() {
+		by[topic.Name] = topic
+	}
+	for _, line := range []string{
+		"mongo delete shop --yes", "mongo connection shop", "mongo run shop {}", "yugabyte delete shop --yes", "yugabyte connection shop", "yugabyte tables shop", "yugabyte query shop select",
+		"postgres delete shop --yes", "analytics query shop select", "analytics tables shop", "analytics delete shop --yes", "app delete shop",
+		"vpn delete shop", "vpn client-create shop anna", "vpn client-list shop", "keyvault items shop", "keyvault delete shop", "cert create shop web",
+	} {
+		words := strings.Fields(line)
+		asked = nil
+		for _, c := range by[words[0]].Commands {
+			if c.Name != words[1] {
+				continue
+			}
+			fs := flag.NewFlagSet(line, flag.ContinueOnError)
+			if c.Flags != nil {
+				c.Flags(fs)
+			}
+			args := words[2:]
+			if args[len(args)-1] == "--yes" {
+				_ = fs.Parse([]string{"--yes"})
+				args = args[:len(args)-1]
+			}
+			// What the made-up server answers is no whole answer; only what was asked counts here.
+			_ = c.Run(context.Background(), &App{Client: hiok.New(server.URL, "token"), Config: &Config{Token: "token"}, Print: Printer{Out: discard{}}, Program: "hiok"}, args)
+		}
+		last := ""
+		if len(asked) > 1 {
+			last = asked[len(asked)-1]
+		}
+		if !strings.Contains(last, id) || strings.Contains(last, "/shop") {
+			t.Errorf("%s: asked %q", line, asked)
+		}
 	}
 }

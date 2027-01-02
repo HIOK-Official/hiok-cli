@@ -80,7 +80,7 @@ func keyVaultTopic() Topic {
 						return err
 					}
 					if len(args) == 0 {
-						return fmt.Errorf("usage: hiok keyvault delete <vault-id>")
+						return fmt.Errorf("usage: hiok keyvault delete <vault>")
 					}
 					if err := app.Client.DeleteKeyVault(ctx, vaultRef(ctx, app, args[0], false)); err != nil {
 						return err
@@ -96,7 +96,7 @@ func keyVaultTopic() Topic {
 						return err
 					}
 					if len(args) == 0 {
-						return fmt.Errorf("usage: hiok keyvault recover <vault-id>")
+						return fmt.Errorf("usage: hiok keyvault recover <vault>")
 					}
 					result, err := app.Client.RecoverKeyVault(ctx, vaultRef(ctx, app, args[0], true))
 					if err != nil {
@@ -115,7 +115,7 @@ func keyVaultTopic() Topic {
 						return err
 					}
 					if len(args) == 0 {
-						return fmt.Errorf("usage: hiok keyvault purge <vault-id>")
+						return fmt.Errorf("usage: hiok keyvault purge <vault>")
 					}
 					// Irreversible, so it asks — unless output is being piped, where a
 					// prompt nobody can answer would just hang.
@@ -137,7 +137,7 @@ func keyVaultTopic() Topic {
 						return err
 					}
 					if len(args) == 0 {
-						return fmt.Errorf("usage: hiok keyvault items <vault-id>")
+						return fmt.Errorf("usage: hiok keyvault items <vault>")
 					}
 					items, err := app.Client.KeyVaultItems(ctx, vaultRef(ctx, app, args[0], false))
 					if err != nil {
@@ -159,7 +159,7 @@ func keyVaultTopic() Topic {
 						return err
 					}
 					if len(args) < 2 {
-						return fmt.Errorf("usage: hiok keyvault set <vault-id> <item-name> [--value X | --generate]")
+						return fmt.Errorf("usage: hiok keyvault set <vault> <item-name> [--value X | --generate]")
 					}
 					if !generate && value == "" {
 						return fmt.Errorf("pass --value, or --generate to have one made")
@@ -180,7 +180,7 @@ func keyVaultTopic() Topic {
 						return err
 					}
 					if len(args) < 2 {
-						return fmt.Errorf("usage: hiok keyvault get <vault-id> <item-name> [version]")
+						return fmt.Errorf("usage: hiok keyvault get <vault> <item-name> [version]")
 					}
 					version := ""
 					if len(args) > 2 {
@@ -208,7 +208,7 @@ func keyVaultTopic() Topic {
 						return err
 					}
 					if len(args) < 2 {
-						return fmt.Errorf("usage: hiok keyvault versions <vault-id> <item-name>")
+						return fmt.Errorf("usage: hiok keyvault versions <vault> <item-name>")
 					}
 					versions, err := app.Client.SecretVersions(ctx, vaultRef(ctx, app, args[0], false), args[1])
 					if err != nil {
@@ -224,7 +224,7 @@ func keyVaultTopic() Topic {
 						return err
 					}
 					if len(args) < 2 {
-						return fmt.Errorf("usage: hiok keyvault delete-item <vault-id> <item-name>")
+						return fmt.Errorf("usage: hiok keyvault delete-item <vault> <item-name>")
 					}
 					if err := app.Client.DeleteSecret(ctx, vaultRef(ctx, app, args[0], false), args[1]); err != nil {
 						return err
@@ -264,7 +264,7 @@ func certificateTopic() Topic {
 						return err
 					}
 					if len(args) < 2 {
-						return fmt.Errorf("usage: hiok cert create <vault-id> <name> [flags]")
+						return fmt.Errorf("usage: hiok cert create <vault> <name> [flags]")
 					}
 
 					req := hiok.CreateCertificateRequest{
@@ -291,7 +291,7 @@ func certificateTopic() Topic {
 						req.Password = password
 					}
 
-					result, err := app.Client.CreateCertificate(ctx, args[0], req)
+					result, err := app.Client.CreateCertificate(ctx, vaultRef(ctx, app, args[0], false), req)
 					if err != nil {
 						return err
 					}
@@ -325,13 +325,13 @@ func certificateTopic() Topic {
 						return err
 					}
 					if len(args) < 2 || content == "" {
-						return fmt.Errorf("usage: hiok cert merge <vault-id> <name> --file signed.crt")
+						return fmt.Errorf("usage: hiok cert merge <vault> <name> --file signed.crt")
 					}
 					raw, err := os.ReadFile(content)
 					if err != nil {
 						return err
 					}
-					result, err := app.Client.MergeCertificate(ctx, args[0], args[1], string(raw))
+					result, err := app.Client.MergeCertificate(ctx, vaultRef(ctx, app, args[0], false), args[1], string(raw))
 					if err != nil {
 						return err
 					}
@@ -355,9 +355,9 @@ func certificateTopic() Topic {
 						return err
 					}
 					if len(args) < 2 {
-						return fmt.Errorf("usage: hiok cert export <vault-id> <name> [flags]")
+						return fmt.Errorf("usage: hiok cert export <vault> <name> [flags]")
 					}
-					result, err := app.Client.ExportCertificate(ctx, args[0], args[1], hiok.ExportCertificateRequest{
+					result, err := app.Client.ExportCertificate(ctx, vaultRef(ctx, app, args[0], false), args[1], hiok.ExportCertificateRequest{
 						Format: format, Password: password, IncludePrivateKey: includeKey,
 					})
 					if err != nil {

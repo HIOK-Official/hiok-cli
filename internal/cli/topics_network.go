@@ -65,17 +65,24 @@ func vpnTopic() Topic {
 			{
 				Name: "delete", Summary: "Delete a gateway",
 				Flags: func(fs *flag.FlagSet) {
-					fs.StringVar(&name, "name", "", "gateway name (the processor addresses it by name)")
+					fs.StringVar(&name, "name", "", "gateway name (not needed any more)")
 					fs.StringVar(&region, "region", "", "region")
 				},
 				Run: func(ctx context.Context, app *App, args []string) error {
 					if err := app.RequireToken(); err != nil {
 						return err
 					}
-					if len(args) == 0 || name == "" {
-						return fmt.Errorf("usage: hiok vpn delete <gateway-id> --name <gateway-name>")
+					if len(args) == 0 {
+						return fmt.Errorf("usage: hiok vpn delete <gateway>")
 					}
-					if err := app.Client.DeleteVPNGateway(ctx, args[0], name, app.Region(region)); err != nil {
+					gateway, err := resolve(app, ctx, "/api/VPNGateway/list", "gateway", args[0], "vpnGatewayName")
+					if err != nil {
+						return err
+					}
+					if name == "" {
+						name = str(gateway, "vpnGatewayName")
+					}
+					if err := app.Client.DeleteVPNGateway(ctx, str(gateway, "id"), name, app.Region(region)); err != nil {
 						return err
 					}
 					app.Print.Message("Gateway deleted.")
@@ -93,9 +100,13 @@ func vpnTopic() Topic {
 						return err
 					}
 					if len(args) < 2 {
-						return fmt.Errorf("usage: hiok vpn client-create <gateway-id> <client-name>")
+						return fmt.Errorf("usage: hiok vpn client-create <gateway> <client-name>")
 					}
-					result, err := app.Client.CreateVPNClient(ctx, args[0], args[1], email, app.Region(region))
+					id, err := idOf(app, ctx, "/api/VPNGateway/list", "gateway", args[0], "vpnGatewayName")
+					if err != nil {
+						return err
+					}
+					result, err := app.Client.CreateVPNClient(ctx, id, args[1], email, app.Region(region))
 					if err != nil {
 						return err
 					}
@@ -110,9 +121,13 @@ func vpnTopic() Topic {
 						return err
 					}
 					if len(args) == 0 {
-						return fmt.Errorf("usage: hiok vpn client-list <gateway-id>")
+						return fmt.Errorf("usage: hiok vpn client-list <gateway>")
 					}
-					clients, err := app.Client.VPNClients(ctx, args[0])
+					id, err := idOf(app, ctx, "/api/VPNGateway/list", "gateway", args[0], "vpnGatewayName")
+					if err != nil {
+						return err
+					}
+					clients, err := app.Client.VPNClients(ctx, id)
 					if err != nil {
 						return err
 					}

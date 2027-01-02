@@ -68,13 +68,17 @@ func mongoTopic() Topic {
 						return err
 					}
 					if len(args) == 0 {
-						return fmt.Errorf("usage: hiok mongo delete <cluster-id>")
+						return fmt.Errorf("usage: hiok mongo delete <cluster>")
 					}
 					if !confirm(fmt.Sprintf("Delete cluster %s? Every document in it is destroyed.", args[0]), assumeYes) {
 						app.Print.Message("Nothing was deleted.")
 						return nil
 					}
-					if err := app.Client.DeleteMongoCluster(ctx, args[0]); err != nil {
+					id, err := idOf(app, ctx, "/api/Mongo", "cluster", args[0], "clusterName")
+					if err != nil {
+						return err
+					}
+					if err := app.Client.DeleteMongoCluster(ctx, id); err != nil {
 						return err
 					}
 					app.Print.Message("Cluster deleted.")
@@ -88,9 +92,13 @@ func mongoTopic() Topic {
 						return err
 					}
 					if len(args) == 0 {
-						return fmt.Errorf("usage: hiok mongo connection <cluster-id>")
+						return fmt.Errorf("usage: hiok mongo connection <cluster>")
 					}
-					conn, err := app.Client.MongoConnection(ctx, args[0])
+					id, err := idOf(app, ctx, "/api/Mongo", "cluster", args[0], "clusterName")
+					if err != nil {
+						return err
+					}
+					conn, err := app.Client.MongoConnection(ctx, id)
 					if err != nil {
 						return err
 					}
@@ -107,9 +115,13 @@ func mongoTopic() Topic {
 						return err
 					}
 					if len(args) < 2 {
-						return fmt.Errorf(`usage: hiok mongo run <cluster-id> '{"find":"orders","limit":10}'`)
+						return fmt.Errorf(`usage: hiok mongo run <cluster> '{"find":"orders","limit":10}'`)
 					}
-					result, err := app.Client.RunMongoCommand(ctx, args[0], database, args[1])
+					id, err := idOf(app, ctx, "/api/Mongo", "cluster", args[0], "clusterName")
+					if err != nil {
+						return err
+					}
+					result, err := app.Client.RunMongoCommand(ctx, id, database, args[1])
 					if err != nil {
 						return err
 					}
@@ -183,13 +195,17 @@ func yugabyteTopic() Topic {
 						return err
 					}
 					if len(args) == 0 {
-						return fmt.Errorf("usage: hiok yugabyte delete <cluster-id>")
+						return fmt.Errorf("usage: hiok yugabyte delete <cluster>")
 					}
 					if !confirm(fmt.Sprintf("Delete cluster %s? Its data is destroyed.", args[0]), assumeYes) {
 						app.Print.Message("Nothing was deleted.")
 						return nil
 					}
-					if err := app.Client.DeleteYugabyteCluster(ctx, args[0]); err != nil {
+					id, err := idOf(app, ctx, "/api/Yugabyte", "cluster", args[0], "clusterName")
+					if err != nil {
+						return err
+					}
+					if err := app.Client.DeleteYugabyteCluster(ctx, id); err != nil {
 						return err
 					}
 					app.Print.Message("Cluster deleted.")
@@ -203,9 +219,13 @@ func yugabyteTopic() Topic {
 						return err
 					}
 					if len(args) < 2 {
-						return fmt.Errorf(`usage: hiok yugabyte query <cluster-id> "select 1"`)
+						return fmt.Errorf(`usage: hiok yugabyte query <cluster> "select 1"`)
 					}
-					result, err := app.Client.YugabyteQuery(ctx, args[0], args[1], 1000)
+					id, err := idOf(app, ctx, "/api/Yugabyte", "cluster", args[0], "clusterName")
+					if err != nil {
+						return err
+					}
+					result, err := app.Client.YugabyteQuery(ctx, id, args[1], 1000)
 					if err != nil {
 						return err
 					}
@@ -219,9 +239,13 @@ func yugabyteTopic() Topic {
 						return err
 					}
 					if len(args) == 0 {
-						return fmt.Errorf("usage: hiok yugabyte tables <cluster-id>")
+						return fmt.Errorf("usage: hiok yugabyte tables <cluster>")
 					}
-					tables, err := app.Client.YugabyteTables(ctx, args[0])
+					id, err := idOf(app, ctx, "/api/Yugabyte", "cluster", args[0], "clusterName")
+					if err != nil {
+						return err
+					}
+					tables, err := app.Client.YugabyteTables(ctx, id)
 					if err != nil {
 						return err
 					}
@@ -235,9 +259,13 @@ func yugabyteTopic() Topic {
 						return err
 					}
 					if len(args) == 0 {
-						return fmt.Errorf("usage: hiok yugabyte connection <cluster-id>")
+						return fmt.Errorf("usage: hiok yugabyte connection <cluster>")
 					}
-					conn, err := app.Client.YugabyteConnection(ctx, args[0])
+					id, err := idOf(app, ctx, "/api/Yugabyte", "cluster", args[0], "clusterName")
+					if err != nil {
+						return err
+					}
+					conn, err := app.Client.YugabyteConnection(ctx, id)
 					if err != nil {
 						return err
 					}
@@ -309,13 +337,17 @@ func postgresTopic() Topic {
 						return err
 					}
 					if len(args) == 0 {
-						return fmt.Errorf("usage: hiok postgres delete <database-id>")
+						return fmt.Errorf("usage: hiok postgres delete <database>")
 					}
 					if !confirm(fmt.Sprintf("Delete server %s? Its data is destroyed.", args[0]), assumeYes) {
 						app.Print.Message("Nothing was deleted.")
 						return nil
 					}
-					if err := app.Client.DeletePostgres(ctx, args[0]); err != nil {
+					id, err := idOf(app, ctx, "/api/PostgresDatabase", "server", args[0], "serverName")
+					if err != nil {
+						return err
+					}
+					if err := app.Client.DeletePostgres(ctx, id); err != nil {
 						return err
 					}
 					app.Print.Message("Server deleted.")
@@ -329,6 +361,7 @@ func postgresTopic() Topic {
 // ── ClickHouse ──────────────────────────────────────────────────────────────
 
 func analyticsTopic() Topic {
+	var assumeYes bool
 	return Topic{
 		Name:    "analytics",
 		Summary: "ClickHouse clusters",
@@ -347,15 +380,46 @@ func analyticsTopic() Topic {
 				},
 			},
 			{
+				Name: "delete", Summary: "Delete a cluster, by its name or id",
+				Flags: func(fs *flag.FlagSet) {
+					fs.BoolVar(&assumeYes, "yes", false, "skip the confirmation prompt")
+				},
+				Run: func(ctx context.Context, app *App, args []string) error {
+					if err := app.RequireToken(); err != nil {
+						return err
+					}
+					if len(args) == 0 {
+						return fmt.Errorf("usage: hiok analytics delete <cluster>")
+					}
+					id, err := idOf(app, ctx, "/api/Analytics", "cluster", args[0], "clusterName")
+					if err != nil {
+						return err
+					}
+					if !confirm(fmt.Sprintf("Delete cluster %s? Its data is destroyed.", args[0]), assumeYes) {
+						app.Print.Message("Nothing was deleted.")
+						return nil
+					}
+					if err := app.Client.Do(ctx, "DELETE", "/api/Analytics/"+id, nil, nil, true); err != nil {
+						return err
+					}
+					app.Print.Message("Cluster deleted.")
+					return nil
+				},
+			},
+			{
 				Name: "query", Summary: "Run SQL against a cluster",
 				Run: func(ctx context.Context, app *App, args []string) error {
 					if err := app.RequireToken(); err != nil {
 						return err
 					}
 					if len(args) < 2 {
-						return fmt.Errorf(`usage: hiok analytics query <cluster-id> "select 1"`)
+						return fmt.Errorf(`usage: hiok analytics query <cluster> "select 1"`)
 					}
-					result, err := app.Client.AnalyticsQuery(ctx, args[0], args[1], 1000)
+					id, err := idOf(app, ctx, "/api/Analytics", "cluster", args[0], "clusterName")
+					if err != nil {
+						return err
+					}
+					result, err := app.Client.AnalyticsQuery(ctx, id, args[1], 1000)
 					if err != nil {
 						return err
 					}
@@ -369,9 +433,13 @@ func analyticsTopic() Topic {
 						return err
 					}
 					if len(args) == 0 {
-						return fmt.Errorf("usage: hiok analytics tables <cluster-id>")
+						return fmt.Errorf("usage: hiok analytics tables <cluster>")
 					}
-					tables, err := app.Client.AnalyticsTables(ctx, args[0])
+					id, err := idOf(app, ctx, "/api/Analytics", "cluster", args[0], "clusterName")
+					if err != nil {
+						return err
+					}
+					tables, err := app.Client.AnalyticsTables(ctx, id)
 					if err != nil {
 						return err
 					}
