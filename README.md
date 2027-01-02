@@ -58,8 +58,10 @@ in shell history.
 
 | Topic | Resources |
 |---|---|
-| `vm`, `vnet` | Virtual machines, virtual networks |
-| `app` | Container apps and their environments |
+| `vm`, `vnet` | Virtual machines (also `vm ssh` and `vm copy`), virtual networks |
+| `app` | Container apps and their environments; `app up` makes one from a folder of code |
+| `apim` | APIs of API Management, named values, products, keys, policies, OpenAPI import |
+| `registry` | Container registries: build and push images |
 | `keyvault`, `cert` | Vaults, secrets, keys, certificates |
 | `mongo`, `yugabyte`, `postgres`, `analytics` | Managed databases |
 | `vpn` | Gateways, point-to-site clients, profiles |
@@ -85,6 +87,16 @@ hiok cert export <vault-id> web-tls --format pfx --password '…' --out web.pfx
 
 # A replica set that reads locally without going stale
 hiok mongo create --name sessions --region canada
+
+# From a folder of code to a running web app, without a Dockerfile (needs Docker)
+hiok app up shop --source . --registry my-registry --wait
+
+# Publish an API from its OpenAPI document; its backend is a named value that a pipeline can change
+hiok apim value-set shop-backend --value https://shop-api.example.com
+hiok apim import shop --file openapi.yaml --backend "{{shop-backend}}"
+
+# Files onto a virtual machine
+hiok vm copy web-1 ./dist /srv/web --clean
 
 # A VPN profile for someone
 hiok vpn client-create <gateway-id> alex-laptop
