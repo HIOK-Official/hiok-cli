@@ -4,6 +4,8 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net/url"
+	"strings"
 )
 
 // The remaining kinds: storage, the relational engines, messaging, and the jobs
@@ -67,7 +69,7 @@ func storageTopic() Topic {
 					return get(app, ctx, path, "name", "mimeType", "sizeDisplay", "updatedAt")
 				},
 			},
-			deleteByIDCommand("delete", "Delete a storage account", "/api/StorageAccount"),
+			deleteCommand("storage account", "/api/StorageAccount", "name"),
 		},
 	}
 }
@@ -126,7 +128,7 @@ func relationalTopic(topicName, summary, apiPath string) Topic {
 			},
 			{
 				Name: "connection", Summary: "How to connect to a server",
-				Flags: func(fs *flag.FlagSet) { fs.StringVar(&id, "id", "", "server id") },
+				Flags: func(fs *flag.FlagSet) { fs.StringVar(&id, "id", "", "server name or id") },
 				Run: func(ctx context.Context, app *App, args []string) error {
 					if id == "" && len(args) > 0 {
 						id = args[0]
@@ -137,8 +139,12 @@ func relationalTopic(topicName, summary, apiPath string) Topic {
 					if err := app.RequireToken(); err != nil {
 						return err
 					}
+					server, err := idOf(app, ctx, apiPath, "server", id, "serverName")
+					if err != nil {
+						return err
+					}
 					var resp map[string]any
-					if err := app.Client.Do(ctx, "GET", apiPath+"/"+id+"/connection", nil, &resp, true); err != nil {
+					if err := app.Client.Do(ctx, "GET", apiPath+"/"+server+"/connection", nil, &resp, true); err != nil {
 						return err
 					}
 					data, _ := resp["data"].(map[string]any)
@@ -148,13 +154,16 @@ func relationalTopic(topicName, summary, apiPath string) Topic {
 			{
 				Name: "query", Summary: "Run a statement",
 				Flags: func(fs *flag.FlagSet) {
-					fs.StringVar(&id, "id", "", "server id")
+					fs.StringVar(&id, "id", "", "server name or id")
 					fs.StringVar(&sql, "sql", "", "the statement to run")
 					fs.StringVar(&database, "database", "", "which database to run it against")
 				},
 				Run: func(ctx context.Context, app *App, args []string) error {
+					if id == "" && len(args) > 0 {
+						id = args[0]
+					}
 					if id == "" || sql == "" {
-						return fmt.Errorf("--id and --sql are required")
+						return fmt.Errorf("usage: hiok %s query <server> --sql \"select 1\"", topicName)
 					}
 					body := map[string]any{"sql": sql}
 					if database != "" {
@@ -163,18 +172,22 @@ func relationalTopic(topicName, summary, apiPath string) Topic {
 					if err := app.RequireToken(); err != nil {
 						return err
 					}
+					server, err := idOf(app, ctx, apiPath, "server", id, "serverName")
+					if err != nil {
+						return err
+					}
 					var resp struct {
 						Data struct {
 							Rows []map[string]any `json:"rows"`
 						} `json:"data"`
 					}
-					if err := app.Client.Do(ctx, "POST", apiPath+"/"+id+"/query", body, &resp, true); err != nil {
+					if err := app.Client.Do(ctx, "POST", apiPath+"/"+server+"/query", body, &resp, true); err != nil {
 						return err
 					}
 					return app.Print.Table(resp.Data.Rows)
 				},
 			},
-			deleteByIDCommand("delete", "Delete a server", apiPath),
+			deleteCommand("server", apiPath, "serverName"),
 		},
 	}
 }
@@ -182,7 +195,8 @@ func relationalTopic(topicName, summary, apiPath string) Topic {
 // ── messaging ───────────────────────────────────────────────────────────────
 
 func serviceBusTopic() Topic {
-	var name, region, sku, namespaceID string
+	var name, region, sku, namespaceID, body, subject, session, subscription string
+	var most int
 	return Topic{
 		Name:    "servicebus",
 		Summary: "Messaging namespaces, queues and topics",
@@ -272,7 +286,72 @@ func serviceBusTopic() Topic {
 						"name", "subscriptionCount", "status")
 				},
 			},
-			deleteByIDCommand("delete", "Delete a namespace", "/api/ServiceBus/namespaces"),
+			{
+				Name: "send", Summary: "Send a message to a queue or topic",
+				Flags: func(fs *flag.FlagSet) {
+					fs.StringVar(&namespaceID, "namespace", "", "namespace name or id")
+					fs.StringVar(&name, "to", "", "queue or topic")
+					fs.StringVar(&body, "body", "", "the message")
+					fs.StringVar(&subject, "subject", "", "subject")
+					fs.StringVar(&session, "session", "", "session id, for queues with sessions")
+				},
+				Run: func(ctx context.Context, app *App, args []string) error {
+					if namespaceID == "" || name == "" || body == "" {
+						return fmt.Errorf("--namespace, --to and --body are required")
+					}
+					namespaceID, err := idOf(app, ctx, "/api/ServiceBus/namespaces", "namespace", namespaceID)
+					if err != nil {
+						return err
+					}
+					message := map[string]any{"body": body}
+					if subject != "" {
+						message["subject"] = subject
+					}
+					if session != "" {
+						message["sessionId"] = session
+					}
+					if _, err := post(app, ctx, "POST", "/api/ServiceBus/namespaces/"+namespaceID+"/entities/"+url.PathEscape(name)+"/messages", message); err != nil {
+						return err
+					}
+					app.Print.Message("Sent to %q.", name)
+					return nil
+				},
+			},
+			{
+				Name: "receive", Summary: "Receive messages from a queue or subscription and complete them",
+				Flags: func(fs *flag.FlagSet) {
+					fs.StringVar(&namespaceID, "namespace", "", "namespace name or id")
+					fs.StringVar(&name, "from", "", "queue or topic")
+					fs.StringVar(&subscription, "subscription", "", "subscription, for a topic")
+					fs.IntVar(&most, "max", 10, "at most this many")
+				},
+				Run: func(ctx context.Context, app *App, args []string) error {
+					if namespaceID == "" || name == "" {
+						return fmt.Errorf("--namespace and --from are required")
+					}
+					namespaceID, err := idOf(app, ctx, "/api/ServiceBus/namespaces", "namespace", namespaceID)
+					if err != nil {
+						return err
+					}
+					path := "/api/ServiceBus/namespaces/" + namespaceID + "/entities/" + url.PathEscape(name) + "/messages/receive"
+					if subscription != "" {
+						path += "?subscription=" + url.QueryEscape(subscription)
+					}
+					answer, err := post(app, ctx, "POST", path, map[string]any{"maxMessages": most, "maxWaitSeconds": 5, "receiveMode": "receive_and_delete"})
+					if err != nil {
+						return err
+					}
+					rows := []map[string]any{}
+					found, _ := answer["data"].([]any)
+					for _, one := range found {
+						if message, ok := one.(map[string]any); ok {
+							rows = append(rows, message)
+						}
+					}
+					return app.Print.Table(rows, "enqueuedTime", "subject", "body")
+				},
+			},
+			deleteCommand("namespace", "/api/ServiceBus/namespaces", "name"),
 		},
 	}
 }
@@ -280,7 +359,50 @@ func serviceBusTopic() Topic {
 // ── stream analytics ────────────────────────────────────────────────────────
 
 func streamJobTopic() Topic {
-	var name, region, engine, id, query string
+	const jobs = "/api/StreamAnalytics"
+	var name, region, size, network string
+	var storage int
+	// on runs a command that is about one job, named by its name or its id, and has want more words after it.
+	on := func(want int, usage string, do func(ctx context.Context, app *App, path, job string, rest []string) error) func(context.Context, *App, []string) error {
+		return func(ctx context.Context, app *App, args []string) error {
+			if len(args) < 1+want {
+				return fmt.Errorf("usage: hiok streamjob %s", usage)
+			}
+			if err := app.RequireToken(); err != nil {
+				return err
+			}
+			job, err := resolve(app, ctx, jobs, "job", args[0], "jobName")
+			if err != nil {
+				return err
+			}
+			return do(ctx, app, jobs+"/"+str(job, "id"), str(job, "jobName"), args[1:])
+		}
+	}
+	// answer prints what the engine said: rows, or why it refused.
+	answer := func(app *App, resp map[string]any) error {
+		data := dataOf(resp)
+		if why := str(data, "error"); why != "" {
+			return fmt.Errorf("%s", why)
+		}
+		columns := []string{}
+		names, _ := data["columns"].([]any)
+		for _, c := range names {
+			columns = append(columns, fmt.Sprint(c))
+		}
+		rows := []map[string]any{}
+		lines, _ := data["rows"].([]any)
+		for _, line := range lines {
+			cells, _ := line.([]any)
+			row := map[string]any{}
+			for i, cell := range cells {
+				if i < len(columns) {
+					row[columns[i]] = cell
+				}
+			}
+			rows = append(rows, row)
+		}
+		return app.Print.Table(rows, columns...)
+	}
 	return Topic{
 		Name:    "streamjob",
 		Summary: "Stream analytics jobs",
@@ -288,7 +410,7 @@ func streamJobTopic() Topic {
 			{
 				Name: "list", Summary: "List jobs",
 				Run: func(ctx context.Context, app *App, args []string) error {
-					return get(app, ctx, "/api/StreamAnalytics", "jobName", "status", "engine", "region")
+					return get(app, ctx, jobs, "jobName", "status", "sku", "region")
 				},
 			},
 			{
@@ -296,14 +418,16 @@ func streamJobTopic() Topic {
 				Flags: func(fs *flag.FlagSet) {
 					fs.StringVar(&name, "name", "", "job name")
 					fs.StringVar(&region, "region", "", "region")
-					fs.StringVar(&engine, "engine", "risingwave", "risingwave, flink or spark")
+					fs.StringVar(&size, "size", "small", "dev, small, medium or large")
+					fs.IntVar(&storage, "storage-gb", 20, "room for what the job remembers")
+					fs.StringVar(&network, "network", "private", "private, or public for an address on the internet")
 				},
 				Run: func(ctx context.Context, app *App, args []string) error {
 					if name == "" {
 						return fmt.Errorf("--name is required")
 					}
-					body := map[string]any{"jobName": name, "region": app.Region(region), "engine": engine}
-					if _, err := post(app, ctx, "POST", "/api/StreamAnalytics", body); err != nil {
+					body := map[string]any{"jobName": name, "region": app.Region(region), "sku": size, "storageGb": storage, "networkMode": network}
+					if _, err := post(app, ctx, "POST", jobs, body); err != nil {
 						return err
 					}
 					app.Print.Message("Job %q created.", name)
@@ -311,74 +435,120 @@ func streamJobTopic() Topic {
 				},
 			},
 			{
-				Name: "bindings", Summary: "What a job can read from and write to",
+				Name: "bindings", Summary: "What a job could read from or write to: bindings eventmesh",
 				Run: func(ctx context.Context, app *App, args []string) error {
-					return get(app, ctx, "/api/StreamAnalytics/bindings", "kind", "name", "topic", "region")
-				},
-			},
-			jobLifecycle("start", "started", "Start a job", "start", &id),
-			jobLifecycle("stop", "stopped", "Stop a job", "stop", &id),
-			{
-				Name: "query", Summary: "Set a job's query",
-				Flags: func(fs *flag.FlagSet) {
-					fs.StringVar(&id, "id", "", "job id")
-					fs.StringVar(&query, "sql", "", "the query")
-				},
-				Run: func(ctx context.Context, app *App, args []string) error {
-					if id == "" || query == "" {
-						return fmt.Errorf("--id and --sql are required")
-					}
-					path := "/api/StreamAnalytics/" + id + "/query"
-					if _, err := post(app, ctx, "POST", path, map[string]any{"query": query}); err != nil {
-						return err
-					}
-					app.Print.Message("Query saved.")
-					return nil
-				},
-			},
-			{
-				Name: "status", Summary: "What a job is doing",
-				Flags: func(fs *flag.FlagSet) { fs.StringVar(&id, "id", "", "job id") },
-				Run: func(ctx context.Context, app *App, args []string) error {
-					if id == "" && len(args) > 0 {
-						id = args[0]
-					}
-					if id == "" {
-						return fmt.Errorf("--id is required")
+					if len(args) == 0 {
+						return fmt.Errorf("usage: hiok streamjob bindings <eventmesh|servicebus|iothub|livestream|postgres|yugabyte|mysql|mongodb|clickhouse>")
 					}
 					if err := app.RequireToken(); err != nil {
 						return err
 					}
 					var resp map[string]any
-					if err := app.Client.Do(ctx, "GET", "/api/StreamAnalytics/"+id+"/status", nil, &resp, true); err != nil {
+					if err := app.Client.Do(ctx, "GET", jobs+"/bindings?connector="+url.QueryEscape(args[0]), nil, &resp, true); err != nil {
 						return err
 					}
-					data, _ := resp["data"].(map[string]any)
-					return app.Print.Record(data)
+					rows := []map[string]any{}
+					found, _ := dataOf(resp)["resources"].([]any)
+					for _, r := range found {
+						resource, _ := r.(map[string]any)
+						paths, _ := resource["paths"].([]any)
+						if len(paths) == 0 {
+							rows = append(rows, map[string]any{"name": str(resource, "name"), "path": ""})
+						}
+						for _, one := range paths {
+							path, _ := one.(map[string]any)
+							rows = append(rows, map[string]any{"name": str(resource, "name"), "path": str(path, "path")})
+						}
+					}
+					return app.Print.Table(rows, "name", "path")
 				},
 			},
-			deleteByIDCommand("delete", "Delete a job", "/api/StreamAnalytics"),
-		},
-	}
-}
-
-// done is given rather than derived, for the reason lifecycle explains.
-func jobLifecycle(verb, done, summary, action string, id *string) Command {
-	return Command{
-		Name: verb, Summary: summary,
-		Flags: func(fs *flag.FlagSet) { fs.StringVar(id, "id", "", "job id") },
-		Run: func(ctx context.Context, app *App, args []string) error {
-			if *id == "" && len(args) > 0 {
-				*id = args[0]
-			}
-			if *id == "" {
-				return fmt.Errorf("--id is required")
-			}
-			if _, err := post(app, ctx, "POST", "/api/StreamAnalytics/"+*id+"/"+action, nil); err != nil {
-				return err
-			}
-			app.Print.Message("Job %s.", done)
-			return nil
+			{
+				Name: "inputs", Summary: "What a job reads",
+				Run: on(0, "inputs <job>", func(ctx context.Context, app *App, path, _ string, _ []string) error {
+					return get(app, ctx, path+"/inputs", "name", "connector", "sourcePath", "startOffset")
+				}),
+			},
+			{
+				Name: "outputs", Summary: "Where a job writes",
+				Run: on(0, "outputs <job>", func(ctx context.Context, app *App, path, _ string, _ []string) error {
+					return get(app, ctx, path+"/outputs", "name", "connector", "sinkPath", "writeMode")
+				}),
+			},
+			{
+				Name: "sql", Summary: "Save the query a job runs over its inputs",
+				Run: on(1, "sql <job> \"SELECT …\"", func(ctx context.Context, app *App, path, job string, rest []string) error {
+					if _, err := post(app, ctx, "PATCH", path, map[string]any{"querySql": strings.Join(rest, " ")}); err != nil {
+						return err
+					}
+					app.Print.Message("Saved. It runs after: hiok streamjob apply %s", job)
+					return nil
+				}),
+			},
+			{
+				Name: "apply", Summary: "Put inputs, query and outputs into effect",
+				Run: on(0, "apply <job>", func(ctx context.Context, app *App, path, job string, _ []string) error {
+					resp, err := post(app, ctx, "POST", path+"/transform/apply", nil)
+					if err != nil {
+						return err
+					}
+					if why := str(dataOf(resp), "error"); why != "" {
+						return fmt.Errorf("%s", why)
+					}
+					app.Print.Message("Applied to %s.", job)
+					return nil
+				}),
+			},
+			{
+				Name: "query", Summary: "Ask a job for its results",
+				Run: on(1, "query <job> \"SELECT …\"", func(ctx context.Context, app *App, path, _ string, rest []string) error {
+					resp, err := post(app, ctx, "POST", path+"/query", map[string]any{"target": "compute", "sql": strings.Join(rest, " "), "limit": 500})
+					if err != nil {
+						return err
+					}
+					return answer(app, resp)
+				}),
+			},
+			{
+				Name: "status", Summary: "What a job is doing",
+				Run: on(0, "status <job>", func(ctx context.Context, app *App, path, _ string, _ []string) error {
+					var resp map[string]any
+					if err := app.Client.Do(ctx, "GET", path+"/status", nil, &resp, true); err != nil {
+						return err
+					}
+					return app.Print.Record(dataOf(resp))
+				}),
+			},
+			{
+				Name: "start", Summary: "Start a job",
+				Run: on(0, "start <job>", func(ctx context.Context, app *App, path, job string, _ []string) error {
+					if _, err := post(app, ctx, "POST", path+"/start", nil); err != nil {
+						return err
+					}
+					app.Print.Message("Job %s started.", job)
+					return nil
+				}),
+			},
+			{
+				Name: "stop", Summary: "Stop a job",
+				Run: on(0, "stop <job>", func(ctx context.Context, app *App, path, job string, _ []string) error {
+					if _, err := post(app, ctx, "POST", path+"/stop", nil); err != nil {
+						return err
+					}
+					app.Print.Message("Job %s stopped.", job)
+					return nil
+				}),
+			},
+			{
+				Name: "delete", Summary: "Delete a job and what it remembers",
+				Run: on(0, "delete <job>", func(ctx context.Context, app *App, path, job string, _ []string) error {
+					if err := app.Client.Do(ctx, "DELETE", path, nil, nil, true); err != nil {
+						return err
+					}
+					app.Print.Message("Deleted %s.", job)
+					return nil
+				}),
+			},
 		},
 	}
 }

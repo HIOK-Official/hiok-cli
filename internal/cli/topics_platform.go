@@ -439,7 +439,7 @@ func kubernetesTopic() Topic {
 					return nil
 				},
 			},
-			deleteByIDCommand("delete", "Delete a cluster", "/api/kubernetes/clusters"),
+			deleteCommand("cluster", "/api/kubernetes/clusters", "name"),
 		},
 	}
 }
@@ -480,7 +480,7 @@ func registryTopic() Topic {
 					return nil
 				},
 			},
-			deleteByIDCommand("delete", "Delete a registry", "/api/container-registry"),
+			deleteCommand("registry", "/api/container-registry", "registryName"),
 		},
 	}
 }
@@ -523,7 +523,7 @@ func cacheTopic() Topic {
 					return nil
 				},
 			},
-			deleteByIDCommand("delete", "Delete a cache", "/api/Cache"),
+			deleteCommand("cache", "/api/Cache", "name"),
 		},
 	}
 }
@@ -660,23 +660,28 @@ func costTopic() Topic {
 	}
 }
 
-// deleteByIDCommand is the delete every id-addressed resource shares.
-func deleteByIDCommand(verb, summary, path string) Command {
+// deleteCommand is the delete every resource shares that the API addresses by its id. People know the name,
+// so both are taken; nameKey is the field of the list that holds it.
+func deleteCommand(what, path, nameKey string) Command {
 	var id string
 	return Command{
-		Name: verb, Summary: summary,
-		Flags: func(fs *flag.FlagSet) { fs.StringVar(&id, "id", "", "resource id") },
+		Name: "delete", Summary: "Delete a " + what + ", by its name or id",
+		Flags: func(fs *flag.FlagSet) { fs.StringVar(&id, "id", "", what+" name or id") },
 		Run: func(ctx context.Context, app *App, args []string) error {
 			if id == "" && len(args) > 0 {
 				id = args[0]
 			}
 			if id == "" {
-				return fmt.Errorf("--id is required")
+				return fmt.Errorf("name the %s to delete", what)
 			}
 			if err := app.RequireToken(); err != nil {
 				return err
 			}
-			if err := app.Client.Do(ctx, "DELETE", path+"/"+id, nil, nil, true); err != nil {
+			found, err := idOf(app, ctx, path, what, id, nameKey)
+			if err != nil {
+				return err
+			}
+			if err := app.Client.Do(ctx, "DELETE", path+"/"+found, nil, nil, true); err != nil {
 				return err
 			}
 			app.Print.Message("Deleted %s.", id)

@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -30,7 +33,7 @@ import (
 func withDeployCommands(ts []Topic) []Topic {
 	extra := map[string][]Command{
 		"registry":   registryDeployCommands(),
-		"app":        appDeployCommands(),
+		"app":        append(appDeployCommands(), appUpCommands()...),
 		"docker":     dockerDeployCommands(),
 		"vm":         vmDeployCommands(),
 		"storage":    storageDeployCommands(),
@@ -40,7 +43,7 @@ func withDeployCommands(ts []Topic) []Topic {
 	for i := range ts {
 		ts[i].Commands = append(ts[i].Commands, extra[ts[i].Name]...)
 	}
-	return append(ts, jobTopic(), idTopic(), apiKeyTopic())
+	return append(ts, jobTopic(), idTopic(), apiKeyTopic(), apimTopic())
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
@@ -85,24 +88,29 @@ var guidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 
 // idOf returns the id of the item a name or id refers to, for commands whose
 // API path needs the id but whose users know the name.
-func idOf(app *App, ctx context.Context, listPath, what, ref string) (string, error) {
+func idOf(app *App, ctx context.Context, listPath, what, ref string, nameKeys ...string) (string, error) {
 	if isGUID(ref) {
 		return ref, nil
 	}
-	it, err := resolve(app, ctx, listPath, what, ref, "name")
+	if len(nameKeys) == 0 {
+		nameKeys = []string{"name"}
+	}
+	it, err := resolve(app, ctx, listPath, what, ref, nameKeys...)
 	if err != nil {
 		return "", err
 	}
 	return str(it, "id"), nil
 }
 
-// resolve finds one item by id or by any of the given name fields.
+// resolve finds one item by id or by any of the given name fields. Two items of one name (in two subscriptions, say)
+// are not guessed between: whoever deletes one of them has to say which.
 func resolve(app *App, ctx context.Context, path, what, ref string, nameKeys ...string) (map[string]any, error) {
 	items, err := listItems(app, ctx, path)
 	if err != nil {
 		return nil, err
 	}
 	var names []string
+	var found []map[string]any
 	for _, it := range items {
 		if strings.EqualFold(fmt.Sprint(it["id"]), ref) {
 			return it, nil
@@ -111,10 +119,21 @@ func resolve(app *App, ctx context.Context, path, what, ref string, nameKeys ...
 			if v, ok := it[k]; ok && v != nil {
 				names = append(names, fmt.Sprint(v))
 				if strings.EqualFold(fmt.Sprint(v), ref) {
-					return it, nil
+					found = append(found, it)
+					break
 				}
 			}
 		}
+	}
+	if len(found) == 1 {
+		return found[0], nil
+	}
+	if len(found) > 1 {
+		var ids []string
+		for _, it := range found {
+			ids = append(ids, str(it, "id"))
+		}
+		return nil, fmt.Errorf("%d of your %ss are named %q, say which one by its id: %s", len(found), what, ref, strings.Join(ids, ", "))
 	}
 	sort.Strings(names)
 	if len(names) == 0 {
@@ -374,55 +393,60 @@ func appDeployCommands() []Command {
 			if target == nil {
 				return fmt.Errorf("no container app named %q", args[0])
 			}
-			id := str(target, "id")
-			body := map[string]any{"image": image, "activate": true}
-			if port > 0 {
-				body["targetPort"] = port
-			}
-			if cpu > 0 {
-				body["vCpu"] = cpu
-			}
-			if ram > 0 {
-				body["ramGb"] = ram
-			}
-			if len(envs) > 0 {
-				body["environment"] = splitKeyValues(envs)
-			}
-			resp, err := post(app, ctx, "POST", "/api/ContainerApp/"+id+"/revisions", body)
-			if err != nil {
-				return err
-			}
-			revision := str(dataOf(resp), "revisionName", "name")
-			app.Print.Message("Revision %s created for %s", firstNonEmpty(revision, "(new)"), str(target, "name"))
-			setOutput("revision", revision, false)
-			if wait == 0 {
-				return nil
-			}
-			deadline := time.Now().Add(wait)
-			for time.Now().Before(deadline) {
-				revs, err := listItems(app, ctx, "/api/ContainerApp/"+id+"/revisions")
-				if err == nil {
-					for _, r := range revs {
-						if revision != "" && str(r, "revisionName", "name") != revision {
-							continue
-						}
-						status := strings.ToLower(str(r, "status", "state", "provisioningState"))
-						active := strings.EqualFold(str(r, "active"), "true") || status == "active" || status == "running"
-						if active && (revision != "" || str(r, "image") == image) {
-							app.Print.Message("Revision %s is active.", str(r, "revisionName", "name"))
-							setOutput("url", str(target, "url", "fqdn", "hostname"), false)
-							return nil
-						}
-						if status == "failed" || status == "unhealthy" {
-							return fmt.Errorf("revision %s failed: %s", str(r, "revisionName", "name"), str(r, "error", "statusMessage"))
-						}
-					}
-				}
-				time.Sleep(5 * time.Second)
-			}
-			return fmt.Errorf("revision did not become active within %s", wait)
+			return rollApp(ctx, app, target, image, port, cpu, ram, envs, wait)
 		},
 	}}
+}
+
+// rollApp makes a new revision of an app and waits until it is the one that answers.
+func rollApp(ctx context.Context, app *App, target map[string]any, image string, port int, cpu, ram float64, envs multiFlag, wait time.Duration) error {
+	id := str(target, "id")
+	body := map[string]any{"image": image, "activate": true}
+	if port > 0 {
+		body["targetPort"] = port
+	}
+	if cpu > 0 {
+		body["vCpu"] = cpu
+	}
+	if ram > 0 {
+		body["ramGb"] = ram
+	}
+	if len(envs) > 0 {
+		body["environment"] = splitKeyValues(envs)
+	}
+	resp, err := post(app, ctx, "POST", "/api/ContainerApp/"+id+"/revisions", body)
+	if err != nil {
+		return err
+	}
+	revision := str(dataOf(resp), "revisionName", "name")
+	app.Print.Message("Revision %s created for %s", firstNonEmpty(revision, "(new)"), str(target, "name"))
+	setOutput("revision", revision, false)
+	if wait == 0 {
+		return nil
+	}
+	deadline := time.Now().Add(wait)
+	for time.Now().Before(deadline) {
+		revs, err := listItems(app, ctx, "/api/ContainerApp/"+id+"/revisions")
+		if err == nil {
+			for _, r := range revs {
+				if revision != "" && str(r, "revisionName", "name") != revision {
+					continue
+				}
+				status := strings.ToLower(str(r, "status", "state", "provisioningState"))
+				active := strings.EqualFold(str(r, "active"), "true") || status == "active" || status == "running"
+				if active && (revision != "" || str(r, "image") == image) {
+					app.Print.Message("Revision %s is active.", str(r, "revisionName", "name"))
+					setOutput("url", str(target, "url", "fqdn", "hostname"), false)
+					return nil
+				}
+				if status == "failed" || status == "unhealthy" {
+					return fmt.Errorf("revision %s failed: %s", str(r, "revisionName", "name"), str(r, "error", "statusMessage"))
+				}
+			}
+		}
+		time.Sleep(5 * time.Second)
+	}
+	return fmt.Errorf("revision did not become active within %s", wait)
 }
 
 // ── containers ──────────────────────────────────────────────────────────────
@@ -616,7 +640,7 @@ func vmDeployCommands() []Command {
 			},
 		}
 	}
-	var keepDisk bool
+	var keepDisk, clean bool
 	return []Command{
 		power("start"), power("stop"), power("restart"),
 		{
@@ -647,39 +671,11 @@ func vmDeployCommands() []Command {
 				if len(args) != 1 {
 					return fmt.Errorf("usage: hiok vm ssh <name> [--command CMD | --script FILE]")
 				}
-				resp, err := post(app, ctx, "GET", "/api/VirtualMachine/"+url.PathEscape(args[0])+"/connect", nil)
+				sshArgs, clean, err := vmConnection(ctx, app, args[0], user, ipv6)
 				if err != nil {
 					return err
 				}
-				info := dataOf(resp)
-				if !strings.EqualFold(str(info, "hasPrivateKey"), "true") {
-					return fmt.Errorf("%s has no platform-held key (built with a password or your own key); use your own SSH client", args[0])
-				}
-				key, err := app.Client.DoRaw(ctx, "GET", "/api/VirtualMachine/"+url.PathEscape(args[0])+"/ssh-key")
-				if err != nil {
-					return err
-				}
-				dir, err := os.MkdirTemp("", "hiok-ssh-")
-				if err != nil {
-					return err
-				}
-				defer os.RemoveAll(dir)
-				keyFile := filepath.Join(dir, "id")
-				if err := os.WriteFile(keyFile, key, 0o600); err != nil {
-					return err
-				}
-				host, port := str(info, "preferredAddress"), "22"
-				// CI runners rarely have IPv6; the IPv4 relay (host:port) works from anywhere.
-				if ep := str(info, "iPv4SshEndpoint", "ipv4SshEndpoint", "IPv4SshEndpoint"); ep != "" && !ipv6 {
-					if h, p, ok := strings.Cut(ep, ":"); ok {
-						host, port = h, p
-					}
-				}
-				if host == "" {
-					return fmt.Errorf("%s has no address to connect to", args[0])
-				}
-				sshArgs := []string{"-i", keyFile, "-p", port, "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + filepath.Join(dir, "known_hosts"),
-					"-o", "ServerAliveInterval=30", firstNonEmpty(user, str(info, "username"), "hiok") + "@" + host}
+				defer clean()
 				var stdin *os.File
 				switch {
 				case script != "":
@@ -703,7 +699,169 @@ func vmDeployCommands() []Command {
 				return cmd.Run()
 			},
 		},
+		{
+			Name: "copy", Summary: "Copy a file or a folder to a VM: hiok vm copy <vm> <file or folder> <folder on the VM>",
+			Flags: func(fs *flag.FlagSet) {
+				fs.StringVar(&user, "user", "", "guest account (default: the one the VM was built with)")
+				fs.BoolVar(&ipv6, "ipv6", false, "connect over the VM's own IPv6 address instead of the IPv4 relay")
+				fs.BoolVar(&clean, "clean", false, "empty the folder on the VM first, so that files of older versions do not stay")
+			},
+			Run: func(ctx context.Context, app *App, args []string) error {
+				if len(args) != 3 {
+					return fmt.Errorf("usage: hiok vm copy <vm> <file or folder> <folder on the VM> [--clean]")
+				}
+				remote, err := unpackCommand(args[2], clean)
+				if err != nil {
+					return err
+				}
+				if _, err := os.Stat(args[1]); err != nil {
+					return err
+				}
+				sshArgs, done, err := vmConnection(ctx, app, args[0], user, ipv6)
+				if err != nil {
+					return err
+				}
+				defer done()
+				cmd := exec.Command("ssh", append(sshArgs, remote)...)
+				cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+				to, err := cmd.StdinPipe()
+				if err != nil {
+					return err
+				}
+				if err := cmd.Start(); err != nil {
+					return err
+				}
+				files, size, packErr := pack(to, args[1])
+				to.Close()
+				if err := cmd.Wait(); err != nil {
+					return fmt.Errorf("copying to %s: %w", args[0], err)
+				}
+				if packErr != nil {
+					return packErr
+				}
+				app.Print.Message("%d files (%.1f MB) copied to %s:%s", files, float64(size)/1e6, args[0], args[2])
+				return nil
+			},
+		},
 	}
+}
+
+// vmConnection is the ssh command line up to the machine (key, port, user@host), and what removes the key afterwards.
+func vmConnection(ctx context.Context, app *App, name, user string, ipv6 bool) ([]string, func(), error) {
+	resp, err := post(app, ctx, "GET", "/api/VirtualMachine/"+url.PathEscape(name)+"/connect", nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	info := dataOf(resp)
+	if !strings.EqualFold(str(info, "hasPrivateKey"), "true") {
+		return nil, nil, fmt.Errorf("%s has no platform-held key (built with a password or your own key); use your own SSH client", name)
+	}
+	host, port := str(info, "preferredAddress"), "22"
+	// CI runners rarely have IPv6; the IPv4 relay (host:port) works from anywhere.
+	if ep := str(info, "iPv4SshEndpoint", "ipv4SshEndpoint", "IPv4SshEndpoint"); ep != "" && !ipv6 {
+		if h, p, ok := strings.Cut(ep, ":"); ok {
+			host, port = h, p
+		}
+	}
+	if host == "" {
+		return nil, nil, fmt.Errorf("%s has no address to connect to", name)
+	}
+	key, err := app.Client.DoRaw(ctx, "GET", "/api/VirtualMachine/"+url.PathEscape(name)+"/ssh-key")
+	if err != nil {
+		return nil, nil, err
+	}
+	dir, err := os.MkdirTemp("", "hiok-ssh-")
+	if err != nil {
+		return nil, nil, err
+	}
+	clean := func() { os.RemoveAll(dir) }
+	keyFile := filepath.Join(dir, "id")
+	if err := os.WriteFile(keyFile, key, 0o600); err != nil {
+		clean()
+		return nil, nil, err
+	}
+	return []string{"-i", keyFile, "-p", port, "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + filepath.Join(dir, "known_hosts"),
+		"-o", "ServerAliveInterval=30", firstNonEmpty(user, str(info, "username"), "hiok") + "@" + host}, clean, nil
+}
+
+// unpackCommand is what runs on the machine: make the folder (with sudo where the account may not), empty it if asked, unpack.
+func unpackCommand(folder string, clean bool) (string, error) {
+	home := folder == "~" || strings.HasPrefix(folder, "~/")
+	path_ := path.Clean(strings.TrimPrefix(strings.TrimPrefix(folder, "~"), "/"))
+	if !home && !strings.HasPrefix(folder, "/") {
+		return "", fmt.Errorf("say the folder on the VM in full, like /srv/shop or ~/shop")
+	}
+	if strings.HasPrefix(path_, "..") || (!home && path_ == ".") {
+		return "", fmt.Errorf("%s is no folder to copy into", folder)
+	}
+	if clean && (path_ == "." || (!home && !strings.Contains(path_, "/"))) {
+		return "", fmt.Errorf("--clean would empty %s; choose a folder of its own, like /srv/shop", folder)
+	}
+	d := quoteShell("/" + path_)
+	if home {
+		d = `"$HOME"/` + quoteShell(path_)
+	}
+	c := "set -e; d=" + d + `; mkdir -p "$d" 2>/dev/null && [ -w "$d" ] || { sudo -n mkdir -p "$d"; sudo -n chown "$(id -u):$(id -g)" "$d"; }; `
+	if clean {
+		c += `find "$d" -mindepth 1 -delete; `
+	}
+	return c + `tar -xzf - --no-same-owner -C "$d"`, nil
+}
+
+// pack writes a file, or everything in a folder, as a compressed archive. It needs no tar on this computer.
+func pack(to io.Writer, from string) (files int, size int64, err error) {
+	z := gzip.NewWriter(to)
+	t := tar.NewWriter(z)
+	root := from
+	if info, err := os.Stat(from); err != nil {
+		return 0, 0, err
+	} else if !info.IsDir() {
+		root = filepath.Dir(from)
+	}
+	err = filepath.WalkDir(from, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		link := ""
+		if info.Mode()&os.ModeSymlink != 0 {
+			if link, err = os.Readlink(p); err != nil {
+				return err
+			}
+		} else if !info.IsDir() && !info.Mode().IsRegular() {
+			return nil
+		}
+		h, err := tar.FileInfoHeader(info, link)
+		if err != nil {
+			return err
+		}
+		h.Name, h.Uid, h.Gid, h.Uname, h.Gname = filepath.ToSlash(rel), 0, 0, "", ""
+		if err := t.WriteHeader(h); err != nil || !info.Mode().IsRegular() {
+			return err
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		n, err := io.Copy(t, f)
+		files, size = files+1, size+n
+		return err
+	})
+	if err == nil {
+		err = t.Close()
+	}
+	if err == nil {
+		err = z.Close()
+	}
+	return
 }
 
 // ── storage ─────────────────────────────────────────────────────────────────

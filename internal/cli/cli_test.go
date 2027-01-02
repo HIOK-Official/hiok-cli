@@ -1,9 +1,15 @@
 package cli
 
 import (
+	"context"
 	"flag"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/HIOK-Official/hiok-sdk/go"
 )
 
 // Flags written after positional arguments must still be parsed. Go's flag package
@@ -99,3 +105,34 @@ func TestTableToleratesMissingFields(t *testing.T) {
 type discard struct{}
 
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
+
+// A name is as good as an id, and two of one name are never guessed between.
+func TestDeleteByName(t *testing.T) {
+	var deleted []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodDelete {
+			deleted = append(deleted, r.URL.Path)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"11111111-1111-4111-8111-111111111111","name":"baskets"},{"id":"22222222-2222-4222-8222-222222222222","name":"twice"},{"id":"33333333-3333-4333-8333-333333333333","name":"twice"}]}`))
+	}))
+	defer server.Close()
+	run := func(ref string) error {
+		app := &App{Client: hiok.New(server.URL, "token"), Config: &Config{Token: "token"}, Print: Printer{Out: discard{}}, Program: "hiok"}
+		return deleteCommand("cache", "/api/Cache", "name").Run(context.Background(), app, []string{ref})
+	}
+	if err := run("Baskets"); err != nil || len(deleted) != 1 || deleted[0] != "/api/Cache/11111111-1111-4111-8111-111111111111" {
+		t.Fatalf("by name: %v %v", err, deleted)
+	}
+	if err := run("twice"); err == nil || len(deleted) != 1 || !strings.Contains(err.Error(), "33333333") {
+		t.Fatalf("two of one name: %v %v", err, deleted)
+	}
+	if err := run("nothing"); err == nil || len(deleted) != 1 {
+		t.Fatalf("a name nobody has: %v %v", err, deleted)
+	}
+	if err := run("33333333-3333-4333-8333-333333333333"); err != nil || len(deleted) != 2 {
+		t.Fatalf("by id: %v %v", err, deleted)
+	}
+}
